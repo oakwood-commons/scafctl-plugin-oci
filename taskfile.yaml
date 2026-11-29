@@ -2,7 +2,7 @@ version: "3"
 
 vars:
   BINARY: scafctl-plugin-oci
-  CLI: '{{default "cldctl" .CLI}}'
+  CLI: '{{default "scafctl" .CLI}}'
   DIST: "{{.ROOT_DIR | toSlash}}/dist"
   COVER: "{{.ROOT_DIR | toSlash}}/cover"
   VERSION: '{{default "" .VERSION}}'

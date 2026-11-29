@@ -219,37 +219,90 @@ func TestScafctlConfigPath_XDGOverride(t *testing.T) {
 	assert.Equal(t, filepath.Join("/custom/config", "scafctl", "registries.json"), path)
 }
 
+func TestScafctlConfigPath_HomeFallback(t *testing.T) {
+	homeDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("HOME", homeDir)
+	t.Setenv("USERPROFILE", homeDir)
+	t.Setenv("LOCALAPPDATA", "")
+
+	path := scafctlConfigPath("registries.json")
+	assert.Equal(t, filepath.Join(homeDir, ".config", "scafctl", "registries.json"), path)
+}
+
+func TestLoadRegistriesConfig_EdgeCases(t *testing.T) {
+	t.Run("malformed JSON returns error", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		scafctlDir := filepath.Join(tmpDir, "scafctl")
+		require.NoError(t, os.MkdirAll(scafctlDir, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(scafctlDir, "registries.json"), []byte("{invalid"), 0o600))
+		t.Setenv("XDG_CONFIG_HOME", tmpDir)
+
+		cfg, err := loadRegistriesConfig()
+		require.Error(t, err)
+		assert.Nil(t, cfg)
+	})
+
+	t.Run("empty registries map returns error", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		scafctlDir := filepath.Join(tmpDir, "scafctl")
+		require.NoError(t, os.MkdirAll(scafctlDir, 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(scafctlDir, "registries.json"), []byte(`{"registries":{}}`), 0o600))
+		t.Setenv("XDG_CONFIG_HOME", tmpDir)
+
+		cfg, err := loadRegistriesConfig()
+		require.Error(t, err)
+		assert.Nil(t, cfg)
+	})
+
+	t.Run("non-scafctl config directory is ignored", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		otherDir := filepath.Join(tmpDir, "other-cli")
+		require.NoError(t, os.MkdirAll(otherDir, 0o750))
+		require.NoError(t, os.WriteFile(
+			filepath.Join(otherDir, "registries.json"),
+			[]byte(`{"registries":{"registry.example.com":{"username":"u"}}}`),
+			0o600,
+		))
+		t.Setenv("XDG_CONFIG_HOME", tmpDir)
+
+		cfg, err := loadRegistriesConfig()
+		require.Error(t, err)
+		assert.Nil(t, cfg)
+	})
+}
+
 func TestLookupRegistryHandler(t *testing.T) {
 	// Create a temp dir with a config.yaml containing customOAuth2 entries.
 	tmpDir := t.TempDir()
-	cldctlDir := filepath.Join(tmpDir, "cldctl")
-	require.NoError(t, os.MkdirAll(cldctlDir, 0o750))
+	scafctlDir := filepath.Join(tmpDir, "scafctl")
+	require.NoError(t, os.MkdirAll(scafctlDir, 0o750))
 
 	configYAML := `auth:
   customOAuth2:
-    - name: ford-quay
-      registry: fcr.ford.com
+    - name: custom-registry
+      registry: registry.example.com
       registryUsername: $oauthtoken
-    - name: corp-harbor
+    - name: harbor-registry
       registry: harbor.example.com
       registryUsername: robot$ci
 `
-	require.NoError(t, os.WriteFile(filepath.Join(cldctlDir, "config.yaml"), []byte(configYAML), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(scafctlDir, "config.yaml"), []byte(configYAML), 0o600))
 
-	// Point configPath to our temp dir.
+	// Point scafctlConfigPath to our temp dir.
 	t.Setenv("XDG_CONFIG_HOME", tmpDir)
 
-	t.Run("known enterprise registry", func(t *testing.T) {
-		mapping := lookupRegistryHandler("fcr.ford.com")
+	t.Run("known custom registry", func(t *testing.T) {
+		mapping := lookupRegistryHandler("registry.example.com")
 		require.NotNil(t, mapping)
-		assert.Equal(t, "ford-quay", mapping.Handler)
+		assert.Equal(t, "custom-registry", mapping.Handler)
 		assert.Equal(t, "$oauthtoken", mapping.Username)
 	})
 
 	t.Run("second custom registry", func(t *testing.T) {
 		mapping := lookupRegistryHandler("harbor.example.com")
 		require.NotNil(t, mapping)
-		assert.Equal(t, "corp-harbor", mapping.Handler)
+		assert.Equal(t, "harbor-registry", mapping.Handler)
 		assert.Equal(t, "robot$ci", mapping.Username)
 	})
 
@@ -267,17 +320,17 @@ func TestLookupRegistryHandler(t *testing.T) {
 func TestLookupRegistryHandler_NoConfig(t *testing.T) {
 	// Point to an empty temp dir — no config.yaml exists.
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	mapping := lookupRegistryHandler("fcr.ford.com")
+	mapping := lookupRegistryHandler("registry.example.com")
 	assert.Nil(t, mapping)
 }
 
 func TestLookupRegistryHandler_MalformedYAML(t *testing.T) {
 	tmpDir := t.TempDir()
-	cldctlDir := filepath.Join(tmpDir, "cldctl")
-	require.NoError(t, os.MkdirAll(cldctlDir, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(cldctlDir, "config.yaml"), []byte("not: [valid: yaml:"), 0o600))
+	scafctlDir := filepath.Join(tmpDir, "scafctl")
+	require.NoError(t, os.MkdirAll(scafctlDir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(scafctlDir, "config.yaml"), []byte("not: [valid: yaml:"), 0o600))
 
 	t.Setenv("XDG_CONFIG_HOME", tmpDir)
-	mapping := lookupRegistryHandler("fcr.ford.com")
+	mapping := lookupRegistryHandler("registry.example.com")
 	assert.Nil(t, mapping)
 }
