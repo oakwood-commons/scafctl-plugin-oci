@@ -81,7 +81,7 @@ Other registries fall back to trying all available host auth handlers.
 | `registry` | string | Registry hostname for credential scoping |
 | `username` | string | Explicit username |
 | `password` | string | Explicit password or token |
-| `auth_handler` | string | Force a specific auth handler (e.g., `ford-quay`) |
+| `auth_handler` | string | Force a specific auth handler (e.g., `github` or `custom-registry`) |
 | `scope` | string | OAuth scope override |
 | `insecure` | bool | Allow HTTP (non-TLS) registries for dev/localhost/air-gapped environments |
 
