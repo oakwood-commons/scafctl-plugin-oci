@@ -64,7 +64,8 @@ const (
 
 // Plugin implements the scafctl ProviderPlugin interface.
 type Plugin struct {
-	// Static credentials from ConfigureProvider settings.
+	// Host and static credentials from ConfigureProvider.
+	binaryName  string
 	registry    string
 	username    string
 	password    string
@@ -301,7 +302,7 @@ func (p *Plugin) DescribeWhatIf(_ context.Context, providerName string, input ma
 
 // getKeychain returns the configured keychain, defaulting to the default keychain.
 func (p *Plugin) getKeychain(ctx context.Context) authn.Keychain {
-	return buildKeychain(ctx, p.registry, p.username, p.password, p.authHandler, p.scope)
+	return buildKeychain(ctx, p.binaryName, p.registry, p.username, p.password, p.authHandler, p.scope)
 }
 
 // remoteOptions returns the standard remote options for registry interactions.
@@ -1261,7 +1262,7 @@ func (p *Plugin) executeValidate(ctx context.Context, input map[string]any) (*sd
 
 	// For multi-arch (index), validate the index structure.
 	// For single image, validate the image.
-	var allValid = true
+	allValid := true
 	var validationErr string
 	var digest v1.Hash
 	var mediaType types.MediaType
@@ -2483,6 +2484,8 @@ func (p *Plugin) ConfigureProvider(_ context.Context, providerName string, cfg s
 	if providerName != ProviderName {
 		return fmt.Errorf("unknown provider: %s", providerName)
 	}
+
+	p.binaryName = sanitizeBinaryName(cfg.BinaryName)
 
 	if cfg.Settings == nil {
 		return nil

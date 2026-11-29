@@ -64,6 +64,8 @@ The plugin uses a layered credential chain. No container runtime required.
 
 For registries not in the auto-detected list, the plugin queries all available host auth handlers and tries each one. This means any registry with a configured auth handler works automatically — no manual credential bridging required.
 
+When embedded in a host CLI that supplies `ProviderConfig.BinaryName`, the plugin checks that CLI's config directory (for example, `~/.config/<binaryName>/`) for `registries.json` and `config.yaml` first, falling back to `~/.config/scafctl/` when absent.
+
 ### Auto-detected registries
 
 | Registry | Auth handler |
