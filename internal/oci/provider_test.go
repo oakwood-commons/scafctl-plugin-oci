@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -683,6 +684,135 @@ func TestConfigureProvider_NilSettings(t *testing.T) {
 	err := p.ConfigureProvider(context.Background(), "oci", sdkplugin.ProviderConfig{})
 	require.NoError(t, err)
 	assert.Empty(t, p.username)
+	assert.Equal(t, "scafctl", p.binaryName)
+}
+
+func TestConfigureProvider_BinaryName(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name       string
+		binaryName string
+		settings   map[string]json.RawMessage
+		want       string
+	}{
+		{
+			name:       "embedder binary with nil settings",
+			binaryName: "mycli",
+			settings:   nil,
+			want:       "mycli",
+		},
+		{
+			name:       "embedder binary with settings",
+			binaryName: "mycli",
+			settings:   map[string]json.RawMessage{"registry": json.RawMessage(`"ghcr.io"`)},
+			want:       "mycli",
+		},
+		{
+			name:       "empty binary defaults to scafctl",
+			binaryName: "",
+			settings:   nil,
+			want:       "scafctl",
+		},
+		{
+			name:       "traversal ../evil defaults to scafctl",
+			binaryName: "../evil",
+			settings:   nil,
+			want:       "scafctl",
+		},
+		{
+			name:       "slash a/b defaults to scafctl",
+			binaryName: "a/b",
+			settings:   nil,
+			want:       "scafctl",
+		},
+		{
+			name:       "backslash defaults to scafctl",
+			binaryName: `a\b`,
+			settings:   nil,
+			want:       "scafctl",
+		},
+		{
+			name:       "leading dot defaults to scafctl",
+			binaryName: ".hidden",
+			settings:   nil,
+			want:       "scafctl",
+		},
+		{
+			name:       "leading dash defaults to scafctl",
+			binaryName: "-flag",
+			settings:   nil,
+			want:       "scafctl",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			p := &Plugin{}
+			err := p.ConfigureProvider(ctx, ProviderName, sdkplugin.ProviderConfig{
+				BinaryName: tt.binaryName,
+				Settings:   tt.settings,
+			})
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, p.binaryName)
+		})
+	}
+
+	t.Run("keychain uses configured embedder binary and falls back to scafctl", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", tmpDir)
+		t.Setenv("HOME", tmpDir)
+		t.Setenv("USERPROFILE", tmpDir)
+		t.Setenv("XDG_RUNTIME_DIR", "")
+
+		writeCreds := func(dirName, fileName, user, pass string) {
+			dir := filepath.Join(tmpDir, dirName)
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			authPath := filepath.Join(tmpDir, fileName)
+			encoded := base64.StdEncoding.EncodeToString([]byte(user + ":" + pass))
+			dcBytes, err := json.Marshal(dockerConfig{
+				Auths: map[string]dockerAuth{"registry.example.com": {Auth: encoded}},
+			})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(authPath, dcBytes, 0o600))
+
+			rcBytes, err := json.Marshal(registriesConfig{
+				Registries: map[string]registryEntry{
+					"registry.example.com": {Username: user, ContainerAuthFile: authPath},
+				},
+			})
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "registries.json"), rcBytes, 0o600))
+		}
+
+		writeCreds("mycli", "mycli-auth.json", "mycli-user", "mycli-pass")
+		writeCreds("scafctl", "scafctl-auth.json", "scafctl-user", "scafctl-pass")
+
+		p := &Plugin{}
+		require.NoError(t, p.ConfigureProvider(ctx, ProviderName, sdkplugin.ProviderConfig{
+			BinaryName: "mycli",
+		}))
+
+		reg, err := name.NewRegistry("registry.example.com")
+		require.NoError(t, err)
+
+		// First: mycli config exists -> resolves mycli credentials.
+		auth, err := p.getKeychain(ctx).Resolve(reg)
+		require.NoError(t, err)
+		authCfg, err := auth.Authorization()
+		require.NoError(t, err)
+		assert.Equal(t, "mycli-user", authCfg.Username)
+		assert.Equal(t, "mycli-pass", authCfg.Password)
+
+		// Second: remove mycli config -> falls back to scafctl credentials.
+		require.NoError(t, os.RemoveAll(filepath.Join(tmpDir, "mycli")))
+		auth, err = p.getKeychain(ctx).Resolve(reg)
+		require.NoError(t, err)
+		authCfg, err = auth.Authorization()
+		require.NoError(t, err)
+		assert.Equal(t, "scafctl-user", authCfg.Username)
+		assert.Equal(t, "scafctl-pass", authCfg.Password)
+	})
 }
 
 func TestLifecycleMethods_UnknownProvider(t *testing.T) {
@@ -2704,6 +2834,7 @@ func TestParseLayerMode_OtherIntTypes(t *testing.T) {
 		})
 	}
 }
+
 func TestLayerFromPath_RawFile_WithMode(t *testing.T) {
 	tmpDir := t.TempDir()
 	testFile := filepath.Join(tmpDir, "myapp")

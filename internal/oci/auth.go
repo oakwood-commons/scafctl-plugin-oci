@@ -16,6 +16,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// defaultBinaryName is the fallback config directory name used when the host
+// does not supply a valid BinaryName in ProviderConfig.
+const defaultBinaryName = "scafctl"
+
 // registryAuthHandlers maps well-known registries to the scafctl auth handler
 // that can produce tokens for them.
 var registryAuthHandlers = map[string]string{
@@ -53,13 +57,14 @@ func newStaticKeychain(registry, username, password string) authn.Keychain {
 	}
 }
 
-// --- hostKeychain: calls back to scafctl host broker for tokens ---
+// --- hostKeychain: calls back to host broker for tokens ---
 
 type hostKeychain struct {
-	ctx      context.Context
-	handler  string
-	scope    string
-	username string
+	ctx        context.Context
+	binaryName string
+	handler    string
+	scope      string
+	username   string
 }
 
 func (k *hostKeychain) Resolve(resource authn.Resource) (authn.Authenticator, error) {
@@ -86,7 +91,7 @@ func (k *hostKeychain) Resolve(resource authn.Resource) (authn.Authenticator, er
 	registryHost := resource.RegistryStr()
 	var mappedUsername string
 	if handler == "" {
-		if mapping := lookupRegistryHandler(registryHost); mapping != nil {
+		if mapping := lookupRegistryHandler(k.binaryName, registryHost); mapping != nil {
 			handler = mapping.Handler
 			mappedUsername = mapping.Username
 		}
@@ -128,7 +133,7 @@ func (k *hostKeychain) tryHandler(hc *sdkplugin.HostServiceClient, handler, regi
 		// Fall back to registries.json for a username hint.
 		// Look up by registry hostname first (keys in registries.json are
 		// registry hostnames), then fall back to handler name.
-		if cfg, err := loadRegistriesConfig(); err == nil {
+		if cfg, err := loadRegistriesConfig(k.binaryName); err == nil {
 			if entry, ok := cfg.Registries[registryHost]; ok && entry.Username != "" {
 				username = entry.Username
 			} else if entry, ok := cfg.Registries[handler]; ok && entry.Username != "" {
@@ -143,15 +148,17 @@ func (k *hostKeychain) tryHandler(hc *sdkplugin.HostServiceClient, handler, regi
 	return &authn.Basic{Username: username, Password: resp.AccessToken}, nil
 }
 
-// --- scafctlKeychain: reads from scafctl's own credential store ---
+// --- scafctlKeychain: reads from host CLI or scafctl credential store ---
 
-// scafctlKeychain reads credentials from scafctl's registries.json and
-// the associated container auth files. This allows the plugin to use
-// credentials stored by `scafctl catalog login` without requiring Docker
-// or `--write-registry-auth`.
-type scafctlKeychain struct{}
+// scafctlKeychain reads credentials from the host CLI's registries.json (falling
+// back to scafctl's registries.json) and the associated container auth files.
+// This allows the plugin to use credentials stored by `<cli> catalog login`
+// without requiring Docker or `--write-registry-auth`.
+type scafctlKeychain struct {
+	binaryName string
+}
 
-// registriesConfig represents the structure of ~/.config/scafctl/registries.json.
+// registriesConfig represents the structure of ~/.config/<cli>/registries.json.
 type registriesConfig struct {
 	Registries map[string]registryEntry `json:"registries"`
 }
@@ -173,24 +180,25 @@ type dockerAuth struct {
 func (k *scafctlKeychain) Resolve(resource authn.Resource) (authn.Authenticator, error) {
 	registry := resource.RegistryStr()
 
-	cfg, err := loadRegistriesConfig()
-	if err == nil {
-		// Look up registry in scafctl's config.
+	for _, app := range candidateConfigApps(k.binaryName) {
+		cfg, err := loadAppRegistriesConfig(app)
+		if err != nil {
+			continue
+		}
+
+		// Look up registry in this candidate config.
 		entry, ok := cfg.Registries[registry]
 		if !ok {
-			// Try canonical name mapping (index.docker.io ↔ docker.io).
+			// Try canonical name mapping (index.docker.io <-> docker.io).
 			if registry == name.DefaultRegistry {
 				entry, ok = cfg.Registries["docker.io"]
 			}
 		}
 
-		if ok {
-			// If there's a containerAuthFile, read creds from it.
-			if entry.ContainerAuthFile != "" {
-				auth, err := readContainerAuth(entry.ContainerAuthFile, registry)
-				if err == nil && auth != nil {
-					return auth, nil
-				}
+		if ok && entry.ContainerAuthFile != "" {
+			auth, err := readContainerAuth(entry.ContainerAuthFile, registry)
+			if err == nil && auth != nil {
+				return auth, nil
 			}
 		}
 	}
@@ -208,13 +216,14 @@ func (k *scafctlKeychain) Resolve(resource authn.Resource) (authn.Authenticator,
 	return authn.Anonymous, nil
 }
 
-// loadRegistriesConfig reads scafctl's registries.json.
-func loadRegistriesConfig() (*registriesConfig, error) {
-	path := scafctlConfigPath("registries.json")
+// loadAppRegistriesConfig reads registries.json for a single sanitized CLI app name.
+func loadAppRegistriesConfig(appName string) (*registriesConfig, error) {
+	path := configPath(appName, "registries.json")
 	if path == "" {
 		return nil, fmt.Errorf("no registries config found")
 	}
-	data, err := os.ReadFile(path) //nolint:gosec // path from config, not user input
+	//#nosec G304 -- path is constrained under the user's config root by configPath
+	data, err := os.ReadFile(path) //nolint:gosec // path validated by configPath, not raw user input
 	if err != nil {
 		return nil, fmt.Errorf("no registries config found: %w", err)
 	}
@@ -228,10 +237,49 @@ func loadRegistriesConfig() (*registriesConfig, error) {
 	return &cfg, nil
 }
 
+// loadRegistriesConfig reads registries.json across candidate config directories
+// in priority order (host binary first, then defaultBinaryName), merging entries
+// so host-specific entries take precedence while falling back for registries
+// defined only in defaultBinaryName's config.
+func loadRegistriesConfig(binaryName string) (*registriesConfig, error) {
+	merged := &registriesConfig{
+		Registries: make(map[string]registryEntry),
+	}
+	var lastErr error
+	for _, app := range candidateConfigApps(binaryName) {
+		cfg, err := loadAppRegistriesConfig(app)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		for reg, entry := range cfg.Registries {
+			if existing, exists := merged.Registries[reg]; !exists {
+				merged.Registries[reg] = entry
+			} else {
+				if existing.Username == "" && entry.Username != "" {
+					existing.Username = entry.Username
+				}
+				if existing.ContainerAuthFile == "" && entry.ContainerAuthFile != "" {
+					existing.ContainerAuthFile = entry.ContainerAuthFile
+				}
+				merged.Registries[reg] = existing
+			}
+		}
+	}
+	if len(merged.Registries) == 0 {
+		if lastErr != nil {
+			return nil, lastErr
+		}
+		return nil, fmt.Errorf("no registries config found")
+	}
+	return merged, nil
+}
+
 // readContainerAuth reads a Docker/Podman-format auth file and extracts
 // credentials for the given registry.
 func readContainerAuth(path, registry string) (authn.Authenticator, error) {
-	data, err := os.ReadFile(path) //nolint:gosec // path from scafctl config, not user input
+	//#nosec G304 -- path comes from local container/registry config files
+	data, err := os.ReadFile(path) //nolint:gosec // path from local config, not user input
 	if err != nil {
 		return nil, err
 	}
@@ -268,24 +316,79 @@ func readContainerAuth(path, registry string) (authn.Authenticator, error) {
 	return &authn.Basic{Username: parts[0], Password: parts[1]}, nil
 }
 
-// scafctlConfigPath returns the path to a file in scafctl's config directory.
-func scafctlConfigPath(filename string) string {
-	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "scafctl", filename)
+// sanitizeBinaryName validates a host CLI binary name for use as a single
+// config-directory path segment. Empty names, names longer than 64 bytes, names
+// starting with '.' or '-', names containing '..', or names with any byte
+// outside [a-zA-Z0-9._-] fall back to defaultBinaryName.
+func sanitizeBinaryName(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" || len(trimmed) > 64 {
+		return defaultBinaryName
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
+	if trimmed[0] == '.' || trimmed[0] == '-' {
+		return defaultBinaryName
+	}
+	if strings.Contains(trimmed, "..") || strings.ContainsAny(trimmed, `/\`) {
+		return defaultBinaryName
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+		if !isAlphaNum && c != '.' && c != '_' && c != '-' {
+			return defaultBinaryName
+		}
+	}
+	return trimmed
+}
+
+// candidateConfigApps returns the ordered config subdirectory names to check
+// for a given host binary name (host binary first when distinct, then defaultBinaryName).
+func candidateConfigApps(binaryName string) []string {
+	app := sanitizeBinaryName(binaryName)
+	if app == defaultBinaryName {
+		return []string{defaultBinaryName}
+	}
+	return []string{app, defaultBinaryName}
+}
+
+// configBaseDir resolves the base config root directory ($XDG_CONFIG_HOME,
+// %LOCALAPPDATA% on Windows, or ~/.config).
+func configBaseDir() string {
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		return filepath.Clean(xdg)
 	}
 	if runtime.GOOS == "windows" {
 		if appdata := os.Getenv("LOCALAPPDATA"); appdata != "" {
-			return filepath.Join(appdata, "scafctl", filename)
+			return filepath.Clean(appdata)
 		}
 	}
-	return filepath.Join(home, ".config", "scafctl", filename)
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.Join(home, ".config"))
 }
 
-// scafctlAuthFilePaths returns candidate paths for scafctl's container auth files.
+// configPath returns the path to filename inside appName's config directory,
+// verifying that the resulting path remains strictly inside the base config root.
+func configPath(appName, filename string) string {
+	if filename == "" || filepath.Base(filename) != filename || filename == "." || filename == ".." {
+		return ""
+	}
+	app := sanitizeBinaryName(appName)
+	base := configBaseDir()
+	if base == "" || base == "." {
+		return ""
+	}
+	base = filepath.Clean(base)
+	full := filepath.Join(base, app, filename)
+	if !strings.HasPrefix(full, base+string(filepath.Separator)) {
+		return ""
+	}
+	return full
+}
+
+// scafctlAuthFilePaths returns candidate paths for container auth files.
 func scafctlAuthFilePaths() []string {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -300,7 +403,7 @@ func scafctlAuthFilePaths() []string {
 	return paths
 }
 
-// --- host config: resolve registry → auth handler from config.yaml ---
+// --- host config: resolve registry -> auth handler from config.yaml ---
 
 // registryHandlerMapping holds a resolved registry-to-handler mapping from config.yaml.
 type registryHandlerMapping struct {
@@ -321,27 +424,31 @@ type customOAuth2Entry struct {
 	RegistryUsername string `yaml:"registryUsername"`
 }
 
-// lookupRegistryHandler checks the host's config.yaml for a customOAuth2 entry
-// whose registry field matches the target. This maps custom registries
-// (e.g., registry.example.com) to their auth handler (e.g., custom-registry).
-func lookupRegistryHandler(registry string) *registryHandlerMapping {
-	cfgPath := scafctlConfigPath("config.yaml")
-	if cfgPath == "" {
-		return nil
-	}
-	data, err := os.ReadFile(cfgPath) //nolint:gosec // path from config dir, not user input
-	if err != nil {
-		return nil
-	}
-	var cfg hostConfig
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil
-	}
-	for _, entry := range cfg.Auth.CustomOAuth2 {
-		if entry.Registry == registry && entry.Name != "" {
-			return &registryHandlerMapping{
-				Handler:  entry.Name,
-				Username: entry.RegistryUsername,
+// lookupRegistryHandler checks candidate config.yaml files (host binary first,
+// then defaultBinaryName) for a customOAuth2 entry whose registry field matches
+// the target. This maps custom registries (e.g., registry.example.com) to their
+// auth handler (e.g., custom-registry).
+func lookupRegistryHandler(binaryName, registry string) *registryHandlerMapping {
+	for _, app := range candidateConfigApps(binaryName) {
+		cfgPath := configPath(app, "config.yaml")
+		if cfgPath == "" {
+			continue
+		}
+		//#nosec G304 -- cfgPath is constrained under the user's config root by configPath
+		data, err := os.ReadFile(cfgPath) //nolint:gosec // path validated by configPath, not raw user input
+		if err != nil {
+			continue
+		}
+		var cfg hostConfig
+		if err := yaml.Unmarshal(data, &cfg); err != nil {
+			continue
+		}
+		for _, entry := range cfg.Auth.CustomOAuth2 {
+			if entry.Registry == registry && entry.Name != "" {
+				return &registryHandlerMapping{
+					Handler:  entry.Name,
+					Username: entry.RegistryUsername,
+				}
 			}
 		}
 	}
@@ -392,7 +499,7 @@ func defaultScopeForHandler(handler string) string {
 // credentials for a registry, go-containerregistry falls through to
 // anonymous. Public registries (e.g., registry.redhat.io, quay.io
 // public repos) work without any login.
-func buildKeychain(ctx context.Context, registryHost, username, password, authHandler, scope string) authn.Keychain {
+func buildKeychain(ctx context.Context, binaryName, registryHost, username, password, authHandler, scope string) authn.Keychain {
 	var keychains []authn.Keychain
 
 	// Priority 1: Explicit credentials from settings.
@@ -400,8 +507,10 @@ func buildKeychain(ctx context.Context, registryHost, username, password, authHa
 		keychains = append(keychains, newStaticKeychain(registryHost, username, password))
 	}
 
-	// Priority 2: scafctl's own credential store.
-	keychains = append(keychains, &scafctlKeychain{})
+	// Priority 2: Host CLI / scafctl credential store.
+	keychains = append(keychains, &scafctlKeychain{
+		binaryName: binaryName,
+	})
 
 	// Priority 3: Docker/Podman config (~/.docker/config.json).
 	keychains = append(keychains, authn.DefaultKeychain)
@@ -409,10 +518,11 @@ func buildKeychain(ctx context.Context, registryHost, username, password, authHa
 	// Priority 4: Host auth token (from scafctl solution context).
 	if ctx != nil {
 		keychains = append(keychains, &hostKeychain{
-			ctx:      ctx,
-			handler:  authHandler,
-			scope:    scope,
-			username: username,
+			ctx:        ctx,
+			binaryName: binaryName,
+			handler:    authHandler,
+			scope:      scope,
+			username:   username,
 		})
 	}
 
