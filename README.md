@@ -40,13 +40,14 @@ The **provider name** is what users reference in solutions (`provider: oci`).
 
 ## Installation
 
-```bash
+~~~bash
 # Install from catalog
 scafctl plugins install oci
 
 # Or build and install locally
-task release:local VERSION=0.2.0
-```
+scafctl run action build
+scafctl build plugin --force --name oci --kind provider --version 99.0.0 --platform "$(go env GOOS)/$(go env GOARCH)=dist/scafctl-plugin-oci$(go env GOEXE)"
+~~~
 
 ## Authentication
 
@@ -456,35 +457,38 @@ spec:
           path: ./dist/image.tar
 ```
 
-See `examples/` for complete solution files.
+See [examples/solution.yaml](examples/solution.yaml) for a self-contained runnable scratch-image solution, and `examples/` for complete registry workflows.
 
 ## Development
 
-```bash
-task test        # Run tests
-task lint        # Run linter
-task build       # Build binary
-task ci          # Full CI pipeline (lint + test + build)
-task bench       # Run benchmarks
-```
+Tasks are defined in [actions.yaml](actions.yaml) and executed with `scafctl`:
+
+~~~bash
+scafctl run action test          # Run unit tests with -race
+scafctl run action test-cover    # Run tests with atomic coverage
+scafctl run action format-check  # Check gofmt -s formatting
+scafctl run action lint          # Run golangci-lint
+scafctl run action build         # Build dist/scafctl-plugin-oci(.exe on Windows)
+scafctl run action bench         # Run benchmarks
+scafctl run action clean         # Remove build and coverage artifacts
+scafctl run action ci            # Full local CI pipeline (format-check, lint, test, build)
+~~~
 
 ## Local Testing
 
-```bash
+~~~bash
 # Build and install as a local catalog artifact
-task release:local VERSION=0.2.0
+scafctl run action build
+scafctl build plugin --force --name oci --kind provider --version 99.0.0 --platform "$(go env GOOS)/$(go env GOARCH)=dist/scafctl-plugin-oci$(go env GOEXE)"
 
-# Run a sample solution
-scafctl run solution -f examples/digest.yaml
-```
+# Validate and run the bundled example solution
+scafctl validate -f examples/solution.yaml
+scafctl run solution -f examples/solution.yaml
+~~~
 
 ## Release
 
-```bash
-task release:tag VERSION=0.2.0
-```
-
-This creates a signed git tag and pushes it. The CI release workflow runs tests, builds binaries for all platforms, publishes the plugin artifact to the catalog, and refreshes the catalog index.
+Pushing a signed `vX.Y.Z` tag triggers [.github/workflows/release.yaml](.github/workflows/release.yaml), which invokes the shared `oakwood-commons/.github/.github/workflows/plugin-release.yml@v1` workflow using the built-in `GITHUB_TOKEN` (no static PAT required): it runs `-race` tests, builds multi-platform GoReleaser archives (all 6 OS/arch targets including `windows/arm64`) with keyless Cosign checksum signing, publishes and signs the OCI catalog artifact, and refreshes and verifies the catalog index.
 
 ## Contributing
 

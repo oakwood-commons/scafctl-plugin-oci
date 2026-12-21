@@ -1,0 +1,75 @@
+# Minimal runnable example exercising the oci provider plugin offline.
+#
+# Local plugin setup (optional before publishing):
+#   scafctl run action build
+#   scafctl build plugin --force --name oci --kind provider --version 99.0.0 --platform "$(go env GOOS)/$(go env GOARCH)=dist/scafctl-plugin-oci$(go env GOEXE)"
+#
+# Validate / Run:
+#   scafctl validate -f examples/solution.yaml
+#   scafctl run solution -f examples/solution.yaml
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: oci-example
+  version: 1.0.0
+  displayName: OCI Provider Example
+  description: Minimal example solution demonstrating daemonless scratch OCI image assembly with the oci provider plugin.
+  category: examples
+  tags:
+    - example
+    - oci
+    - container
+
+bundle:
+  plugins:
+    - name: oci
+      kind: provider
+      version: ">=0.1.0"
+
+spec:
+  resolvers:
+    tarballPath:
+      type: string
+      description: Temporary local tarball path for the generated scratch image
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value: scratch-example.tar
+
+  workflow:
+    actions:
+      build-scratch-image:
+        description: Assemble a minimal OCI scratch image with labels and annotations into a local tarball
+        provider: oci
+        inputs:
+          operation: mutate
+          ref: scratch
+          set_platform: linux/amd64
+          labels:
+            org.opencontainers.image.title: oci-example
+          annotations:
+            org.opencontainers.image.description: Minimal scratch OCI image built by scafctl-plugin-oci
+          output:
+            rslvr: tarballPath
+
+      report:
+        description: Report the generated OCI image digest and tarball path
+        dependsOn:
+          - build-scratch-image
+        provider: message
+        inputs:
+          type: success
+          message:
+            expr: '"Built OCI scratch image " + __actions["build-scratch-image"].results.digest + " -> " + __actions["build-scratch-image"].results.path'
+
+      cleanup:
+        description: Remove the temporary tarball artifact
+        dependsOn:
+          - report
+        provider: file
+        inputs:
+          operation: delete
+          path:
+            expr: '__actions["build-scratch-image"].results.path'

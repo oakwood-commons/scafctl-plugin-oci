@@ -1,7 +1,8 @@
 # Example: List tags in a public repository (no auth required).
 #
 # Setup:
-#   task release:local VERSION=0.1.0
+#   scafctl run action build
+#   scafctl build plugin --force --name oci --kind provider --version 99.0.0 --platform "$(go env GOOS)/$(go env GOARCH)=dist/scafctl-plugin-oci$(go env GOEXE)"
 #   scafctl plugins install -f examples/list-tags.yaml
 #
 # Run:
@@ -17,7 +18,7 @@ bundle:
   plugins:
     - name: oci
       kind: provider
-      version: "0.1.0"
+      version: ">=0.1.0"
 
 spec:
   resolvers:

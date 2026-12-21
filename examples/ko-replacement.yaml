@@ -10,7 +10,9 @@
 #   - Auth configured for the target registry
 #
 # Setup:
-#   scafctl catalog install oci@0.1.4
+#   scafctl run action build
+#   scafctl build plugin --force --name oci --kind provider --version 99.0.0 --platform "$(go env GOOS)/$(go env GOARCH)=dist/scafctl-plugin-oci$(go env GOEXE)"
+#   scafctl plugins install -f examples/ko-replacement.yaml
 #
 # Run:
 #   scafctl run solution -f examples/ko-replacement.yaml \
@@ -31,9 +33,12 @@ metadata:
 
 bundle:
   plugins:
+    - name: exec
+      kind: provider
+      version: ">=0.7.1"
     - name: oci
       kind: provider
-      version: "0.1.4"
+      version: ">=0.6.0"
 
 spec:
   resolvers:

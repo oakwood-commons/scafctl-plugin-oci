@@ -6,7 +6,8 @@
 # verbatim — no tar, no gzip — so each layer digest equals the file's sha256.
 #
 # Setup:
-#   task release:local VERSION=0.1.0
+#   scafctl run action build
+#   scafctl build plugin --force --name oci --kind provider --version 99.0.0 --platform "$(go env GOOS)/$(go env GOARCH)=dist/scafctl-plugin-oci$(go env GOEXE)"
 #   scafctl plugins install -f examples/push-artifact.yaml
 #
 # Run:
@@ -22,7 +23,7 @@ bundle:
   plugins:
     - name: oci
       kind: provider
-      version: "0.1.0"
+      version: ">=0.7.0"
 
 spec:
   resolvers:
@@ -51,14 +52,21 @@ spec:
         provider: oci
         inputs:
           operation: push-artifact
-          ref: "{{ .resolvers.target }}"
+          ref:
+            rslvr: target
           artifact_type: "application/vnd.example.thing.v1"
           config_media_type: "application/vnd.example.config.v1+json"
           config_inline: '{"kind":"thing"}'
           annotations:
             org.opencontainers.image.source: "https://github.com/myorg/my-repo"
           artifact_layers:
-            - path: "{{ .resolvers.payloadFile }}"
-              media_type: "application/vnd.example.payload.v1+yaml"
-              annotations:
-                org.opencontainers.image.title: "payload.yaml"
+            expr: |
+              [
+                {
+                  "path": _.payloadFile,
+                  "media_type": "application/vnd.example.payload.v1+yaml",
+                  "annotations": {
+                    "org.opencontainers.image.title": "payload.yaml"
+                  }
+                }
+              ]

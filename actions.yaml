@@ -1,0 +1,243 @@
+apiVersion: scafctl.io/v1
+kind: Solution
+
+metadata:
+  name: scafctl-plugin-oci-actions
+  version: 1.0.0
+  displayName: scafctl-plugin-oci Actions
+  description: Build, format, lint, test, benchmark, and clean actions for scafctl-plugin-oci.
+  category: developer-tools
+  tags:
+    - ci
+    - build
+    - lint
+    - test
+    - plugin
+
+bundle:
+  plugins:
+    - name: directory
+      kind: provider
+      version: ">=0.2.1"
+    - name: exec
+      kind: provider
+      version: ">=0.7.1"
+    - name: metadata
+      kind: provider
+      version: ">=0.3.0"
+
+spec:
+  resolvers:
+    runtimeInfo:
+      description: Host platform metadata
+      resolve:
+        with:
+          - provider: metadata
+
+    binaryPath:
+      description: Platform-aware plugin binary output path (.exe on Windows)
+      type: string
+      resolve:
+        with:
+          - provider: static
+            inputs:
+              value:
+                expr: '"dist/scafctl-plugin-oci" + (_.runtimeInfo.os == "windows" ? ".exe" : "")'
+
+  workflow:
+    env:
+      CGO_ENABLED: "0"
+    actions:
+      ensure-dist-dir:
+        description: Ensure the dist directory exists
+        explicit: true
+        internal: true
+        when:
+          expr: '!filepath.exists("dist")'
+        provider: directory
+        inputs:
+          operation: mkdir
+          path: dist
+          createDirs: true
+
+      ensure-cover-dir:
+        description: Ensure the cover directory exists
+        explicit: true
+        internal: true
+        when:
+          expr: '!filepath.exists("cover")'
+        provider: directory
+        inputs:
+          operation: mkdir
+          path: cover
+          createDirs: true
+
+      build:
+        description: Build the plugin binary into dist/scafctl-plugin-oci(.exe on Windows)
+        explicit: true
+        dependsOn:
+          - ensure-dist-dir
+        sources:
+          - "**/*.go"
+          - "go.mod"
+          - "go.sum"
+        generates:
+          - "dist/scafctl-plugin-oci{,.exe}"
+        fingerprint:
+          scope: files
+        provider: exec
+        inputs:
+          command: go
+          args:
+            expr: '["build", "-ldflags", "-s -w", "-o", _.binaryPath, "./cmd/scafctl-plugin-oci/"]'
+          echo: true
+
+      test:
+        description: Run unit tests with race detection enabled
+        explicit: true
+        provider: exec
+        inputs:
+          env:
+            CGO_ENABLED: "1"
+          command: go
+          args:
+            - test
+            - -race
+            - -count=1
+            - -shuffle=on
+            - -timeout
+            - 5m
+            - ./...
+          echo: true
+
+      test-cover:
+        description: Run unit tests with race detection and atomic coverage output
+        explicit: true
+        dependsOn:
+          - ensure-cover-dir
+        provider: exec
+        inputs:
+          env:
+            CGO_ENABLED: "1"
+          command: go
+          args:
+            - test
+            - -race
+            - -count=1
+            - -shuffle=on
+            - -coverprofile=cover/cover.out
+            - -covermode=atomic
+            - ./...
+          echo: true
+
+      format-check:
+        description: Verify Go source files are formatted with gofmt -s
+        explicit: true
+        provider: exec
+        inputs:
+          command: |
+            set -e
+            unformatted="$(gofmt -s -l .)"
+            if [ -n "$unformatted" ]; then
+              printf '%s\n' "$unformatted"
+              echo "Run 'gofmt -s -w .' to format the listed files." >&2
+              exit 1
+            fi
+
+      lint:
+        description: Run golangci-lint across the module
+        explicit: true
+        provider: exec
+        inputs:
+          command: golangci-lint
+          args:
+            - run
+            - ./...
+          echo: true
+
+      lint-fix:
+        description: Run golangci-lint with auto-fix across the module
+        explicit: true
+        provider: exec
+        inputs:
+          command: golangci-lint
+          args:
+            - run
+            - --fix
+            - ./...
+          echo: true
+
+      bench:
+        description: Run Go benchmarks with memory allocation stats
+        explicit: true
+        provider: exec
+        inputs:
+          command: go
+          args:
+            - test
+            - "-run=^$"
+            - "-bench=."
+            - -benchmem
+            - -count=1
+            - ./...
+          echo: true
+
+      clean-dist:
+        description: Remove dist build artifact directory
+        explicit: true
+        internal: true
+        when:
+          expr: 'filepath.exists("dist")'
+        provider: directory
+        inputs:
+          operation: rmdir
+          path: dist
+          force: true
+
+      clean-cover:
+        description: Remove cover output directory
+        explicit: true
+        internal: true
+        when:
+          expr: 'filepath.exists("cover")'
+        provider: directory
+        inputs:
+          operation: rmdir
+          path: cover
+          force: true
+
+      clean-coverage-file:
+        description: Remove root coverage.out file
+        explicit: true
+        internal: true
+        when:
+          expr: 'filepath.exists("coverage.out")'
+        provider: file
+        inputs:
+          operation: delete
+          path: coverage.out
+
+      clean:
+        description: Remove local build and coverage artifacts
+        explicit: true
+        dependsOn:
+          - clean-dist
+          - clean-cover
+          - clean-coverage-file
+        provider: message
+        inputs:
+          type: success
+          message: "Cleaned build and coverage artifacts."
+
+      ci:
+        description: Full local CI pipeline (format-check, lint, test, and build)
+        explicit: true
+        dependsOn:
+          - format-check
+          - lint
+          - test
+          - build
+        provider: message
+        inputs:
+          type: success
+          message: "CI checks passed (format-check, lint, test, build)."
