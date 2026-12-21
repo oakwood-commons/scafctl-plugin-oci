@@ -1,5 +1,5 @@
 # Build first
-task build
+scafctl run action build
 
 # Get digest of a public image
 scafctl run provider oci --plugin-dir ./dist operation=digest ref=docker.io/library/alpine:latest

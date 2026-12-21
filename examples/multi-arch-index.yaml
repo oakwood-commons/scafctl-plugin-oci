@@ -3,7 +3,8 @@
 # Assumes per-platform images are already pushed to the registry.
 #
 # Setup:
-#   task release:local VERSION=0.1.0
+#   scafctl run action build
+#   scafctl build plugin --force --name oci --kind provider --version 99.0.0 --platform "$(go env GOOS)/$(go env GOARCH)=dist/scafctl-plugin-oci$(go env GOEXE)"
 #   scafctl plugins install -f examples/multi-arch-index.yaml
 #
 # Run:
@@ -19,7 +20,7 @@ bundle:
   plugins:
     - name: oci
       kind: provider
-      version: "0.1.0"
+      version: ">=0.1.0"
 
 spec:
   resolvers:
@@ -39,9 +40,11 @@ spec:
         provider: oci
         inputs:
           operation: index
-          ref: "{{ .resolvers.target }}"
+          ref:
+            rslvr: target
           manifests:
-            - ref: "{{ .resolvers.target }}-amd64"
-              platform: linux/amd64
-            - ref: "{{ .resolvers.target }}-arm64"
-              platform: linux/arm64
+            expr: |
+              [
+                {"ref": _.target + "-amd64", "platform": "linux/amd64"},
+                {"ref": _.target + "-arm64", "platform": "linux/arm64"}
+              ]

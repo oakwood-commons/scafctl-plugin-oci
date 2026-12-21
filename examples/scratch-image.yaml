@@ -4,7 +4,8 @@
 # without needing a container build tool.
 #
 # Setup:
-#   task release:local VERSION=0.1.0
+#   scafctl run action build
+#   scafctl build plugin --force --name oci --kind provider --version 99.0.0 --platform "$(go env GOOS)/$(go env GOARCH)=dist/scafctl-plugin-oci$(go env GOEXE)"
 #   scafctl plugins install -f examples/scratch-image.yaml
 #
 # Run:
@@ -20,7 +21,7 @@ bundle:
   plugins:
     - name: oci
       kind: provider
-      version: "0.1.0"
+      version: ">=0.1.0"
 
 spec:
   resolvers:
@@ -50,6 +51,7 @@ spec:
         inputs:
           operation: append
           ref: scratch
-          dst: "{{ .resolvers.target }}"
+          dst:
+            rslvr: target
           layers:
-            - "{{ .resolvers.dataDir }}"
+            expr: '[_.dataDir]'

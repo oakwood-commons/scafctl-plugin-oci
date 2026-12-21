@@ -1,7 +1,8 @@
 # Example: Get the digest of a public image (no auth required).
 #
 # Setup:
-#   task release:local VERSION=0.4.0
+#   scafctl run action build
+#   scafctl build plugin --force --name oci --kind provider --version 99.0.0 --platform "$(go env GOOS)/$(go env GOARCH)=dist/scafctl-plugin-oci$(go env GOEXE)"
 #   scafctl plugins install -f examples/digest.yaml
 #
 # Run resolvers (shows OCI metadata):

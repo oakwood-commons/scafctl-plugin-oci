@@ -13,7 +13,7 @@ phases exactly. This agent file provides project-specific review context.
 
 When invoked directly, use this procedure:
 1. Run `git diff --stat HEAD -- '*.go'` and `git status --short` to identify changes.
-2. Run `go vet ./...` and `task lint`.
+2. Run `go vet ./...` and `scafctl run action lint`.
 3. Read the full diff and full contents of any new files.
 4. Review all changed code using the checks below.
 5. Run coverage on every changed package.
